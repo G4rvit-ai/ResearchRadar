@@ -7,5 +7,5 @@ plotly>=5.18
 pyarrow>=14.0
 scikit-learn>=1.4
 scipy>=1.11
-streamlit>=1.32
+streamlit>=1.42
 pytest>=8.0

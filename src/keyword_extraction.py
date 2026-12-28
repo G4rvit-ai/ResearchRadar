@@ -4,6 +4,10 @@ from .preprocessing import TOKEN_PATTERN
 
 
 def extract_keywords(text: str, limit: int = 10) -> list[tuple[str, float]]:
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("limit must be a positive integer.")
+    if not isinstance(text, str):
+        raise TypeError("text must be a string.")
     if not text or not text.strip():
         return []
     vectorizer = TfidfVectorizer(ngram_range=(1, 2), stop_words="english",

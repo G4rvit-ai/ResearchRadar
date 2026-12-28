@@ -33,14 +33,16 @@ def preprocess_text(text: object) -> str:
 
 
 def combine_title_abstract(title: object, abstract: object, title_weight: int = 2) -> str:
-    if isinstance(title_weight, bool) or not isinstance(title_weight, int) or title_weight < 1:
-        raise ValueError("title_weight must be a positive integer.")
+    if isinstance(title_weight, bool) or not isinstance(title_weight, int) or not 1 <= title_weight <= 10:
+        raise ValueError("title_weight must be an integer from 1 to 10.")
     title_text = preprocess_text(title)
     abstract_text = preprocess_text(abstract)
     return " ".join([title_text] * max(1, title_weight) + [abstract_text])
 
 
 def meaningful_terms(texts: Iterable[str], limit: int = 30) -> list[tuple[str, int]]:
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("limit must be a positive integer.")
     counts: dict[str, int] = {}
     for text in texts:
         for token in set(tokenize(text)):

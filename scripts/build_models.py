@@ -17,10 +17,36 @@ from src.tfidf_engine import TfidfIndex
 from src.topic_modeling import TopicModel
 
 
+def publish_staged_artifacts(staged_artifacts, backup_dir):
+    """Replace a complete artifact set, rolling back if installation fails."""
+    backups = []
+    installed = []
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        for position, (_, target) in enumerate(staged_artifacts):
+            if target.exists():
+                backup = backup_dir / str(position)
+                os.replace(target, backup)
+                backups.append((target, backup))
+        for staged, target in staged_artifacts:
+            os.replace(staged, target)
+            installed.append(target)
+    except BaseException:
+        for target in reversed(installed):
+            if target.is_dir():
+                shutil.rmtree(target)
+            elif target.exists():
+                target.unlink()
+        for target, backup in reversed(backups):
+            if backup.exists():
+                os.replace(backup, target)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--max-documents", type=int, default=SETTINGS.max_documents,
-                        help="0 means all available papers; use 5000 for laptop development.")
+                        help="0 explicitly selects the full corpus; default is the bounded laptop-safe sample.")
     parser.add_argument("--lda-documents", type=int, default=SETTINGS.lda_documents)
     parser.add_argument("--topics", type=int, default=SETTINGS.n_topics)
     parser.add_argument("--max-features", type=int, default=SETTINGS.max_features)
@@ -36,8 +62,8 @@ def main():
         parser.error("--topics must be at least 1")
     if args.max_features < 1:
         parser.error("--max-features must be a positive integer")
-    if args.title_weight < 1:
-        parser.error("--title-weight must be a positive integer")
+    if not 1 <= args.title_weight <= 10:
+        parser.error("--title-weight must be an integer from 1 to 10")
     papers = load_huggingface_dataset(SETTINGS.dataset_name, SETTINGS.split,
                                       max_documents=args.max_documents)
     corpus_hasher = hashlib.sha256()
@@ -52,7 +78,7 @@ def main():
                                                      SETTINGS.batch_size)
     metadata = {
         "dataset": SETTINGS.dataset_name, "split": SETTINGS.split,
-        "paper_count": len(papers), "topic_count": args.topics,
+        "paper_count": len(papers), "topic_count": topic_model.model.n_components,
         "vector_shape": list(index.matrix.shape),
         "corpus_fingerprint": corpus_fingerprint,
         "lda_documents": args.lda_documents,
@@ -69,14 +95,14 @@ def main():
         index.save(staged_tfidf)
         topic_model.save(staged_lda)
         staged_metadata.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-
-        for target in (MODELS_DIR / "tfidf", MODELS_DIR / "lda"):
-            if target.exists():
-                shutil.rmtree(target)
-        os.replace(staged_papers, PROCESSED_DIR / "papers.parquet")
-        os.replace(staged_tfidf, MODELS_DIR / "tfidf")
-        os.replace(staged_lda, MODELS_DIR / "lda")
-        os.replace(staged_metadata, ARTIFACTS_DIR / "metadata.json")
+        staged_artifacts = [
+            (staged_papers, PROCESSED_DIR / "papers.parquet"),
+            (staged_tfidf, MODELS_DIR / "tfidf"),
+            (staged_lda, MODELS_DIR / "lda"),
+            (staged_metadata, ARTIFACTS_DIR / "metadata.json"),
+        ]
+        backup_dir = temporary / "backups"
+        publish_staged_artifacts(staged_artifacts, backup_dir)
     print(f"Built artifacts for {len(papers):,} papers at {MODELS_DIR}")
 
 

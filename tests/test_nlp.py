@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 import subprocess
 import sys
 from src.dataset_loader import clean_dataframe
@@ -9,8 +10,9 @@ from src.similarity_engine import ranked_search, similar_documents
 from src.keyword_extraction import extract_keywords
 from src.topic_modeling import TopicModel
 from src.search_engine import SearchEngine
-from src.clustering import fit_clusters
+from src.clustering import fit_clusters, load_cluster_labels, save_clusters
 from src.dataset_loader import load_huggingface_dataset
+from src.rag_engine import answer_with_evidence, split_sentences
 
 
 TITLES = ["Deep learning for images", "Natural language models", "Deep neural image networks", "Language classification"]
@@ -63,6 +65,9 @@ def test_model_configuration_edge_cases():
     tiny_index = TfidfIndex.fit(["C++"], ["C++ code"], max_features=100)
     assert tiny_index.matrix.shape[0] == 1
     assert "c++" in tiny_index.vectorizer.vocabulary_
+    two_doc_index = TfidfIndex.fit(["unique token one", "different token two"],
+                                   ["alpha beta", "gamma delta"], max_features=100)
+    assert two_doc_index.matrix.shape[0] == 2
     topic = TopicModel.fit(TITLES, ABSTRACTS, n_topics=20, max_documents=0, max_features=100)
     assert len(topic.topic_summary()) == len(TITLES)
     try:
@@ -81,11 +86,51 @@ def test_model_configuration_edge_cases():
         raise AssertionError("Invalid topic batch size must fail explicitly.")
 
 
-def test_optional_clustering():
+def test_rejects_mismatched_training_inputs_and_empty_text():
+    papers = pd.DataFrame({"paper_id": [str(i) for i in range(len(TITLES))],
+                           "title": TITLES, "abstract": ABSTRACTS})
+    engine = SearchEngine(papers, TfidfIndex.fit(TITLES, ABSTRACTS))
+    with pytest.raises(ValueError, match="same number"):
+        TfidfIndex.fit(["title"], [], max_features=10)
+    with pytest.raises(ValueError, match="same number"):
+        TopicModel.fit(["title"], [], n_topics=1, max_features=10)
+    with pytest.raises(ValueError, match="No searchable terms"):
+        TfidfIndex.fit(["the and"], ["or but"], max_features=10)
+    with pytest.raises(ValueError, match="positive integer"):
+        ranked_search(TfidfIndex.fit(TITLES, ABSTRACTS), "deep", 0)
+    with pytest.raises(ValueError, match="positive integers"):
+        answer_with_evidence(engine, "deep", top_papers=1.5)
+    with pytest.raises(ValueError, match="capped"):
+        answer_with_evidence(engine, "deep", top_papers=1000)
+
+
+def test_default_build_configuration_is_bounded():
+    import os
+
+    env = os.environ.copy()
+    for key in ("RESEARCHRADAR_MAX_DOCUMENTS", "RESEARCHRADAR_LDA_DOCUMENTS",
+                "RESEARCHRADAR_MAX_FEATURES"):
+        env.pop(key, None)
+    result = subprocess.run(
+        [sys.executable, "-c",
+         "from src.config import SETTINGS; print(SETTINGS.max_documents, SETTINGS.lda_documents, SETTINGS.max_features)"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    assert result.stdout.strip() == "5000 5000 40000"
+
+
+def test_optional_clustering(tmp_path):
     index = TfidfIndex.fit(TITLES, ABSTRACTS, max_features=1000)
     model, labels = fit_clusters(index.matrix, n_clusters=2)
     assert model.n_clusters == 2
     assert len(labels) == len(TITLES)
+    artifact = tmp_path / "clusters.joblib"
+    save_clusters(model, labels, artifact, "corpus-a")
+    assert np.array_equal(load_cluster_labels(artifact, "corpus-a"), labels)
+    assert load_cluster_labels(artifact, "corpus-b") is None
 
 
 def test_negative_limits_and_fractional_title_weight():
@@ -98,7 +143,7 @@ def test_negative_limits_and_fractional_title_weight():
     try:
         TfidfIndex.fit(TITLES, ABSTRACTS, title_weight=1.5)
     except ValueError as exc:
-        assert "positive integer" in str(exc)
+        assert "integer from 1 to 10" in str(exc)
     else:
         raise AssertionError("Fractional title weights must fail explicitly.")
 
@@ -111,3 +156,45 @@ def test_script_rejects_negative_document_limit():
     )
     assert result.returncode != 0
     assert "must be 0 or a positive integer" in result.stderr
+
+
+def test_extractive_rag_returns_ranked_cited_source_sentences():
+    titles = [
+        "Deep learning for medical image classification",
+        "CNN models for image classification",
+        "Language models for text classification",
+    ]
+    abstracts = [
+        "Deep learning improves medical image classification. CNN features identify image patterns.",
+        "CNN models support image classification in medical imaging. Deep learning methods improve accuracy.",
+        "Language models classify sentiment in text. Transformer representations capture context.",
+    ]
+    papers = pd.DataFrame({
+        "paper_id": ["p1", "p2", "p3"],
+        "title": titles,
+        "abstract": abstracts,
+    })
+    index = TfidfIndex.fit(titles, abstracts, max_features=1000)
+    engine = SearchEngine(papers, index)
+    result = answer_with_evidence(engine, "deep learning medical image classification", 3, 2)
+
+    assert len(result["evidence"]) == 2
+    assert result["evidence"][0]["evidence_score"] >= result["evidence"][1]["evidence_score"]
+    source_numbers = {i: paper["paper_id"] for i, paper in enumerate(result["sources"], start=1)}
+    for evidence in result["evidence"]:
+        assert evidence["text"] in abstracts[papers.index[papers.paper_id == evidence["paper_id"]][0]]
+        assert source_numbers[evidence["citation"]] == evidence["paper_id"]
+
+
+def test_extractive_rag_empty_and_no_match_queries():
+    index = TfidfIndex.fit(TITLES, ABSTRACTS, max_features=1000)
+    engine = SearchEngine(pd.DataFrame({
+        "paper_id": [str(i) for i in range(len(TITLES))],
+        "title": TITLES,
+        "abstract": ABSTRACTS,
+    }), index)
+    assert answer_with_evidence(engine, "   ")["evidence"] == []
+    assert answer_with_evidence(engine, "unmatched-quantum-term")["evidence"] == []
+    assert split_sentences("First sentence. Second sentence!") == [
+        "First sentence.", "Second sentence!"
+    ]

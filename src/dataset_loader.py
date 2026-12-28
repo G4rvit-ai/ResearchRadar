@@ -7,7 +7,7 @@ import pandas as pd
 def load_huggingface_dataset(dataset_name: str = "CShorten/ML-ArXiv-Papers", split: str = "train",
                              cache_dir: str | Path | None = None,
                              max_documents: int = 0) -> pd.DataFrame:
-    if max_documents < 0:
+    if isinstance(max_documents, bool) or not isinstance(max_documents, int) or max_documents < 0:
         raise ValueError("max_documents must be 0 or a positive integer.")
     try:
         from datasets import load_dataset
@@ -30,10 +30,10 @@ def load_huggingface_dataset(dataset_name: str = "CShorten/ML-ArXiv-Papers", spl
 def clean_dataframe(frame: pd.DataFrame) -> pd.DataFrame:
     """Validate documented title/abstract fields and preserve original display text."""
     result = frame.copy()
-    result = result.drop(columns=[column for column in result.columns if column.lower().startswith("unnamed")],
+    result = result.drop(columns=[column for column in result.columns if str(column).lower().startswith("unnamed")],
                          errors="ignore")
-    title_col = next((c for c in result.columns if c.lower() == "title"), None)
-    abstract_col = next((c for c in result.columns if c.lower() in {"abstract", "summary"}), None)
+    title_col = next((c for c in result.columns if str(c).lower() == "title"), None)
+    abstract_col = next((c for c in result.columns if str(c).lower() in {"abstract", "summary"}), None)
     if title_col is None or abstract_col is None:
         raise ValueError(f"Dataset must contain title and abstract/summary columns; found {list(result.columns)}")
     result = result.rename(columns={title_col: "title", abstract_col: "abstract"})

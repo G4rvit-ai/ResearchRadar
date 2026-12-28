@@ -16,10 +16,10 @@ ARTIFACTS_DIR = ROOT / "artifacts"
 class Settings:
     dataset_name: str = "CShorten/ML-ArXiv-Papers"
     split: str = "train"
-    max_documents: int = int(os.getenv("RESEARCHRADAR_MAX_DOCUMENTS", "0"))
-    lda_documents: int = int(os.getenv("RESEARCHRADAR_LDA_DOCUMENTS", "20000"))
+    max_documents: int = int(os.getenv("RESEARCHRADAR_MAX_DOCUMENTS", "5000"))
+    lda_documents: int = int(os.getenv("RESEARCHRADAR_LDA_DOCUMENTS", "5000"))
     n_topics: int = int(os.getenv("RESEARCHRADAR_N_TOPICS", "10"))
-    max_features: int = int(os.getenv("RESEARCHRADAR_MAX_FEATURES", "100000"))
+    max_features: int = int(os.getenv("RESEARCHRADAR_MAX_FEATURES", "40000"))
     title_weight: int = int(os.getenv("RESEARCHRADAR_TITLE_WEIGHT", "2"))
     batch_size: int = 2048
 

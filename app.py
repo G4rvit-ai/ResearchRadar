@@ -1,6 +1,8 @@
 """ResearchRadar Streamlit dashboard."""
 import json
 import hashlib
+import html
+import pickle
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -10,6 +12,8 @@ from src.search_engine import SearchEngine
 from src.tfidf_engine import TfidfIndex
 from src.topic_modeling import TopicModel
 from src.preprocessing import meaningful_terms
+from src.rag_engine import answer_with_evidence
+from src.clustering import load_cluster_labels as load_verified_cluster_labels
 
 
 st.set_page_config(page_title="ResearchRadar", page_icon="📚", layout="wide")
@@ -283,11 +287,29 @@ def load_cluster_labels(artifact_signature):
     cluster_path = MODELS_DIR / "clustering.joblib"
     if not cluster_path.exists():
         return None
+    import json
     import joblib
     try:
-        return joblib.load(cluster_path)["labels"]
-    except (OSError, EOFError, ValueError, KeyError):
+        metadata = json.loads((ARTIFACTS_DIR / "metadata.json").read_text(encoding="utf-8"))
+        fingerprint = metadata.get("corpus_fingerprint")
+        if not fingerprint:
+            return None
+        labels = load_verified_cluster_labels(cluster_path, fingerprint)
+        if labels is None or len(labels) != metadata.get("paper_count"):
+            return None
+        return labels
+    except (OSError, EOFError, ValueError, KeyError, pickle.UnpicklingError,
+            AttributeError, ImportError, TypeError):
         return None
+
+
+@st.cache_data
+def load_corpus_terms(artifact_signature, limit):
+    papers_path = PROCESSED_DIR / "papers.parquet"
+    if not papers_path.exists():
+        return []
+    corpus = pd.read_parquet(papers_path, columns=["abstract"])
+    return meaningful_terms(corpus["abstract"], limit)
 
 
 def result_for_row(engine, row_index):
@@ -323,7 +345,7 @@ def render_result(result, engine):
         topic_label = f" · Topic {result['topic_id']}" if result["topic_id"] is not None else ""
         with title_col:
             st.markdown(
-                f"<div class='rr-result-title'>{result['title']}</div>"
+                f"<div class='rr-result-title'>{html.escape(str(result['title']))}</div>"
                 f"<div class='rr-result-meta'><span class='rr-score'>● {result['score']:.3f} relevance</span>{topic_label}</div>",
                 unsafe_allow_html=True,
             )
@@ -341,7 +363,14 @@ def main():
     st.session_state.setdefault("saved_papers", set())
     try:
         engine = load_engine(artifact_signature())
-    except (OSError, ValueError, RuntimeError, EOFError) as exc:
+        topics = (
+            engine.topic_model.topic_summary()
+            if engine is not None and engine.topic_model is not None
+            and engine.topic_model.assignments is not None
+            else []
+        )
+    except (OSError, ValueError, RuntimeError, EOFError, pickle.UnpicklingError,
+            AttributeError, ImportError, KeyError, TypeError) as exc:
         st.error("Model artifacts are unavailable or inconsistent.")
         st.caption(str(exc))
         st.code("python scripts/build_models.py --max-documents 10000 --lda-documents 5000 --topics 10 --max-features 40000 --assign-all-topics")
@@ -352,7 +381,6 @@ def main():
         st.code("python -m pip install -r requirements.txt\npython scripts/build_models.py --max-documents 5000\nstreamlit run app.py")
         return
     papers = engine.papers
-    topics = engine.topic_model.topic_summary() if engine.topic_model else []
     st.sidebar.markdown(
         """
         <div class="rr-brand">
@@ -370,7 +398,7 @@ def main():
     st.sidebar.caption(f"{engine.index.matrix.shape[1]:,} searchable features")
     page = st.sidebar.radio(
         "WORKSPACE",
-        ["⌂  Home", "⌕  Research Search", "◈  Topic Explorer",
+        ["⌂  Home", "✧  RAG Assistant", "⌕  Research Search", "◈  Topic Explorer",
          "✦  Keyword Explorer", "▦  Research Analytics",
          f"★  Saved Papers ({len(st.session_state['saved_papers'])})", "ⓘ  About"],
         label_visibility="visible",
@@ -440,14 +468,51 @@ def main():
                 )
         st.markdown("<div class='rr-section-kicker'>Corpus signals</div>", unsafe_allow_html=True)
         st.subheader("Common research terms")
-        common_terms = meaningful_terms(papers.abstract.head(10000), 25)
+        common_terms = load_corpus_terms(artifact_signature(), 25)
         st.write(", ".join(term for term, _ in common_terms))
         st.plotly_chart(
             style_chart(px.bar(pd.DataFrame(common_terms, columns=["term", "document_count"]).head(15),
                                x="document_count", y="term", orientation="h",
-                               title="Common terms in paper abstracts")),
+                               title="Most common terms across the corpus")),
             use_container_width=True,
         )
+    elif page == "RAG Assistant":
+        st.header("Research RAG Assistant")
+        st.markdown(
+            "<div class='rr-section-copy'>Ask a research question. ResearchRadar retrieves relevant papers, "
+            "ranks abstract sentences as evidence, and cites each excerpt back to its source paper.</div>",
+            unsafe_allow_html=True,
+        )
+        st.info(
+            "This is extractive RAG: answers quote source sentences and do not invent a generated summary. "
+            "Relevance scores are cosine-similarity signals, not probabilities."
+        )
+        with st.form("rag_question_form"):
+            question = st.text_input(
+                "Research question",
+                placeholder="What approaches use transformers for medical image classification?",
+            )
+            rag_controls = st.columns(2)
+            paper_count = rag_controls[0].selectbox("Papers to retrieve", [3, 5, 8], index=1)
+            evidence_count = rag_controls[1].selectbox("Evidence sentences", [3, 5, 8], index=1)
+            submitted = st.form_submit_button("Retrieve evidence")
+        if submitted:
+            st.session_state["rag_result"] = answer_with_evidence(
+                engine, question, paper_count, evidence_count
+            )
+        rag_result = st.session_state.get("rag_result")
+        if rag_result:
+            if not rag_result["evidence"]:
+                st.warning("No matching evidence was found. Try a broader question or use different terms.")
+            else:
+                st.markdown("#### Evidence-based answer")
+                for item in rag_result["evidence"]:
+                    st.markdown(f"> {item['text']} **[{item['citation']}]**")
+                st.markdown("#### Retrieved sources")
+                for source_number, source in enumerate(rag_result["sources"], start=1):
+                    with st.expander(f"[{source_number}] {source['title']}"):
+                        st.caption(f"Paper relevance: {source['score']:.3f} cosine similarity")
+                        st.write(source["abstract"])
     elif page == "Research Search":
         st.header("Research Paper Search")
         st.markdown("<div class='rr-section-copy'>Search by research question, method, application area, or technical concept.</div>", unsafe_allow_html=True)
@@ -517,15 +582,14 @@ def main():
                                                title="Topic distribution")),
                             use_container_width=True)
             st.dataframe(frame, use_container_width=True)
-        common_terms = meaningful_terms(papers.abstract.head(10000), 20)
+        common_terms = load_corpus_terms(artifact_signature(), 20)
         st.plotly_chart(style_chart(px.bar(pd.DataFrame(common_terms, columns=["term", "document_count"]),
                                            x="document_count", y="term", orientation="h",
-                                           title="Most frequent meaningful terms")),
+                                           title="Most frequent terms across the corpus")),
                         use_container_width=True)
         labels = load_cluster_labels(artifact_signature())
-        if labels is not None and len(labels) != len(papers):
-            st.warning("Clustering artifact is stale. Rebuild it with `python scripts/build_clusters.py`.")
-            labels = None
+        if labels is None and (MODELS_DIR / "clustering.joblib").exists():
+            st.warning("Clustering artifact is stale or unreadable. Rebuild it with `python scripts/build_clusters.py`.")
         if labels is not None:
             cluster_frame = pd.DataFrame({"cluster": labels}).value_counts().reset_index(name="paper_count")
             st.subheader("Optional K-Means experiment")

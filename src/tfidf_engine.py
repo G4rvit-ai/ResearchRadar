@@ -10,27 +10,39 @@ from .preprocessing import TOKEN_PATTERN, combine_title_abstract
 
 class TfidfIndex:
     def __init__(self, vectorizer: TfidfVectorizer, matrix: csr_matrix, title_weight: int = 2):
+        if isinstance(title_weight, bool) or not isinstance(title_weight, int) or not 1 <= title_weight <= 10:
+            raise ValueError("title_weight must be an integer from 1 to 10.")
+        if matrix.shape[1] != len(vectorizer.get_feature_names_out()):
+            raise ValueError("TF-IDF matrix feature count does not match the vectorizer vocabulary.")
         self.vectorizer, self.matrix, self.title_weight = vectorizer, matrix, title_weight
 
     @classmethod
     def fit(cls, titles, abstracts, max_features=100000, title_weight=2):
-        if max_features < 1:
+        if isinstance(max_features, bool) or not isinstance(max_features, int) or max_features < 1:
             raise ValueError("max_features must be a positive integer.")
-        if isinstance(title_weight, bool) or not isinstance(title_weight, int) or title_weight < 1:
-            raise ValueError("title_weight must be a positive integer.")
+        if isinstance(title_weight, bool) or not isinstance(title_weight, int) or not 1 <= title_weight <= 10:
+            raise ValueError("title_weight must be an integer from 1 to 10.")
+        if len(titles) != len(abstracts):
+            raise ValueError("titles and abstracts must contain the same number of documents.")
         documents = [combine_title_abstract(title, abstract, title_weight) for title, abstract in zip(titles, abstracts)]
         if not documents:
             raise ValueError("At least one document is required to fit the TF-IDF index.")
+        if not any(document.strip() for document in documents):
+            raise ValueError("No searchable terms remain after preprocessing the supplied documents.")
         document_count = len(documents)
         vectorizer = TfidfVectorizer(
             ngram_range=(1, 2),
-            min_df=min(2, document_count),
-            max_df=0.98 if document_count > 2 else 1.0,
+            min_df=1 if document_count < 10 else 2,
+            max_df=1.0 if document_count < 10 else 0.98,
             token_pattern=TOKEN_PATTERN,
-                                     max_features=max_features, sublinear_tf=True)
+            max_features=max_features,
+            sublinear_tf=True,
+        )
         return cls(vectorizer, vectorizer.fit_transform(documents).tocsr(), title_weight)
 
     def transform_query(self, query: str):
+        if not isinstance(query, str):
+            raise TypeError("query must be a string.")
         return self.vectorizer.transform([combine_title_abstract(query, "", self.title_weight)])
 
     def save(self, directory: str | Path):
@@ -43,4 +55,7 @@ class TfidfIndex:
     def load(cls, directory: str | Path):
         directory = Path(directory)
         payload = joblib.load(directory / "vectorizer.joblib")
-        return cls(payload["vectorizer"], load_npz(directory / "tfidf.npz").tocsr(), payload["title_weight"])
+        if not isinstance(payload, dict) or not {"vectorizer", "title_weight"} <= payload.keys():
+            raise ValueError("TF-IDF vectorizer artifact has an invalid format.")
+        matrix = load_npz(directory / "tfidf.npz").tocsr()
+        return cls(payload["vectorizer"], matrix, payload["title_weight"])

@@ -53,6 +53,17 @@ def test_topic_keyword_and_analytics_pages():
     assert not app.exception
 
 
+def test_rag_assistant_submits_question_and_renders_evidence():
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"),
+                            default_timeout=45).run()
+    app.radio[0].set_value("✧  RAG Assistant").run()
+    app.text_input[0].set_value("deep learning for image classification")
+    app.button[0].click().run()
+    assert not app.exception
+    assert any("Evidence-based answer" in str(item.value) for item in app.markdown)
+    assert any("Retrieved sources" in str(item.value) for item in app.markdown)
+
+
 def test_artifact_signature_tracks_file_changes(tmp_path):
     import sys
     import os
