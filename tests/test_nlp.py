@@ -13,6 +13,9 @@ from src.search_engine import SearchEngine
 from src.clustering import fit_clusters, load_cluster_labels, save_clusters
 from src.dataset_loader import load_huggingface_dataset
 from src.rag_engine import answer_with_evidence, split_sentences
+from src.highlighting import highlight_html, query_highlight_terms
+from src.export import saved_papers_markdown
+from src.query_expansion import expand_query
 
 
 TITLES = ["Deep learning for images", "Natural language models", "Deep neural image networks", "Language classification"]
@@ -198,3 +201,118 @@ def test_extractive_rag_empty_and_no_match_queries():
     assert split_sentences("First sentence. Second sentence!") == [
         "First sentence.", "Second sentence!"
     ]
+
+
+def test_corpus_keywords_and_topic_filtered_search():
+    papers = pd.DataFrame({"paper_id": [str(i) for i in range(len(TITLES))],
+                           "title": TITLES, "abstract": ABSTRACTS})
+    index = TfidfIndex.fit(TITLES, ABSTRACTS, max_features=1000)
+    topic = TopicModel.fit(TITLES, ABSTRACTS, n_topics=2, max_documents=4, max_features=100)
+    engine = SearchEngine(papers, index, topic)
+    result = engine.search("deep image", 1)[0]
+    assert result["keywords"]
+    assert all(" " not in term for term in result["keywords"])
+    assert all(term in index.feature_names() for term in result["keywords"])
+    assert [score for _, score in index.top_terms(0, 4, unigrams_only=True)]
+    assert index.top_terms(0, 4, unigrams_only=True) == sorted(
+        index.top_terms(0, 4, unigrams_only=True), key=lambda item: -item[1]
+    )
+    with pytest.raises(ValueError, match="limit"):
+        index.top_terms(0, 0)
+
+    target_topic = int(topic.assignments[0])
+    filtered = engine.search("deep image", 5, topic_id=target_topic)
+    assert filtered and all(item["topic_id"] == target_topic for item in filtered)
+    with pytest.raises(ValueError, match="outside the fitted topic range"):
+        engine.search("deep image", 5, topic_id=99)
+    with pytest.raises(TypeError, match="topic_id"):
+        engine.search("deep image", 5, topic_id="0")
+    no_topics = SearchEngine(papers, index)
+    with pytest.raises(ValueError, match="requires a fitted topic model"):
+        no_topics.search("deep image", 5, topic_id=0)
+
+
+def test_query_expansion_adds_feedback_terms_and_reranks():
+    titles = [
+        "Image classification with deep neural networks",
+        "Convolutional networks for image classification",
+        "Language models for text understanding",
+        "Quantum cryptography protocols",
+    ]
+    abstracts = [
+        "Deep neural networks classify images. Convolutional layers extract visual features.",
+        "Convolutional networks improve image classification accuracy.",
+        "Language models represent text sequences for generation.",
+        "Quantum cryptography secures communication channels.",
+    ]
+    index = TfidfIndex.fit(titles, abstracts, max_features=1000)
+    engine = SearchEngine(pd.DataFrame({
+        "paper_id": [f"p{i}" for i in range(len(titles))],
+        "title": titles, "abstract": abstracts,
+    }), index)
+    base_results, base_terms = engine.search_explained("image classification", 3, expand=False)
+    expanded_results, expanded_terms = engine.search_explained("image classification", 3, expand=True)
+    assert base_terms == []
+    assert "convolutional" in expanded_terms
+    assert len(base_results) == 2
+    assert len(expanded_results) >= len(base_results)
+    assert expanded_results[0]["score"] >= expanded_results[-1]["score"]
+    assert engine.search_explained("   ", 3, expand=True) == ([], [])
+    vector, terms = expand_query(index, "image classification", top_terms=3)
+    assert terms and vector.shape == (1, index.matrix.shape[1])
+    assert expand_query(index, "unmatched-quantum-term")[1] == []
+    with pytest.raises(ValueError, match="positive integer"):
+        expand_query(index, "image", top_terms=0)
+    with pytest.raises(ValueError, match="weight"):
+        expand_query(index, "image", weight=0)
+
+
+def test_extractive_rag_diversifies_sources_and_reports_coverage():
+    titles = ["Medical image classification with deep learning",
+              "Neural networks for medical imaging"]
+    abstracts = [
+        "Deep learning improves medical image classification. Deep learning models classify images accurately. "
+        "Medical image classification supports diagnosis.",
+        "Neural networks segment medical images. Medical imaging aids diagnosis.",
+    ]
+    papers = pd.DataFrame({"paper_id": ["p1", "p2"], "title": titles, "abstract": abstracts})
+    engine = SearchEngine(papers, TfidfIndex.fit(titles, abstracts, max_features=1000))
+    result = answer_with_evidence(
+        engine, "deep learning medical image classification",
+        top_papers=2, top_sentences=4, max_per_paper=1,
+    )
+    citations = [item["citation"] for item in result["evidence"]]
+    assert len(citations) == len(set(citations)) <= 2
+    assert [item["evidence_score"] for item in result["evidence"]] == sorted(
+        [item["evidence_score"] for item in result["evidence"]], reverse=True
+    )
+    assert result["query_terms"] and set(result["matched_terms"]) <= set(result["query_terms"])
+    assert 0 < result["coverage"] <= 1
+    with pytest.raises(ValueError, match="positive integers"):
+        answer_with_evidence(engine, "deep learning", max_per_paper=0)
+
+
+def test_highlighting_is_escaped_and_respects_term_boundaries():
+    rendered = highlight_html(
+        "<script>alert('x')</script> Deep learning for medical imaging",
+        query_highlight_terms("Deep learning, medical"),
+    )
+    assert "<script>" not in rendered and "&lt;script&gt;" in rendered
+    assert "<mark class='rr-highlight'>Deep</mark>" in rendered
+    assert "<mark class='rr-highlight'>medical</mark>" in rendered
+    assert rendered.count("<mark") == 3
+    assert highlight_html("abcdef", ["abc"]) == "abcdef"
+    truncated = highlight_html("some text that is long", ["text"], max_length=12)
+    assert truncated.endswith("…") and "<mark" in truncated
+    with pytest.raises(ValueError, match="max_length"):
+        highlight_html("text", ["text"], max_length=0)
+
+
+def test_saved_papers_markdown_export():
+    frame = pd.DataFrame({"paper_id": ["p1"], "title": ["Deep learning"],
+                          "abstract": ["An abstract about models."]})
+    markdown = saved_papers_markdown(frame)
+    assert "# Saved papers" in markdown
+    assert "## Deep learning" in markdown
+    assert "`p1`" in markdown and "An abstract about models." in markdown
+    assert "No saved papers yet." in saved_papers_markdown(pd.DataFrame())

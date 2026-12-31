@@ -5,7 +5,7 @@ import numpy as np
 from scipy.sparse import csr_matrix, save_npz, load_npz
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from .preprocessing import TOKEN_PATTERN, combine_title_abstract
+from .preprocessing import GENERIC_TERMS, STOPWORDS, TOKEN_PATTERN, combine_title_abstract
 
 
 class TfidfIndex:
@@ -15,6 +15,42 @@ class TfidfIndex:
         if matrix.shape[1] != len(vectorizer.get_feature_names_out()):
             raise ValueError("TF-IDF matrix feature count does not match the vectorizer vocabulary.")
         self.vectorizer, self.matrix, self.title_weight = vectorizer, matrix, title_weight
+        self._feature_names = None
+
+    def feature_names(self):
+        """Return the vocabulary terms as a cached array."""
+        if getattr(self, "_feature_names", None) is None:
+            self._feature_names = self.vectorizer.get_feature_names_out()
+        return self._feature_names
+
+    def top_terms(self, row_index: int, limit: int = 8,
+                  unigrams_only: bool = False) -> list[tuple[str, float]]:
+        """Return the strongest TF-IDF terms for one indexed document."""
+        if isinstance(row_index, bool) or not isinstance(row_index, int):
+            raise TypeError("row_index must be an integer.")
+        if row_index < 0 or row_index >= self.matrix.shape[0]:
+            raise IndexError("row_index is outside the TF-IDF matrix.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be a positive integer.")
+        row = self.matrix.getrow(row_index)
+        if row.nnz == 0:
+            return []
+        terms = self.feature_names()
+        order = np.argsort(-row.data, kind="stable")
+        results = []
+        for position in order:
+            term = str(terms[row.indices[position]])
+            if term[-1:] in {".", "-"}:
+                continue
+            tokens = term.split()
+            if any(token in STOPWORDS or token in GENERIC_TERMS for token in tokens):
+                continue
+            if unigrams_only and len(tokens) > 1:
+                continue
+            results.append((term, float(row.data[position])))
+            if len(results) >= limit:
+                break
+        return results
 
     @classmethod
     def fit(cls, titles, abstracts, max_features=100000, title_weight=2):

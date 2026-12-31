@@ -7,10 +7,21 @@ from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
 
 _TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9+#.-]{1,}")
 TOKEN_PATTERN = r"(?u)(?<!\w)[A-Za-z][A-Za-z0-9+#.-]{1,}(?!\w)"
-_STOPWORDS = set(ENGLISH_STOP_WORDS) - {
+STOPWORDS = frozenset(set(ENGLISH_STOP_WORDS) - {
     "above", "below", "between", "both", "down", "few", "more", "most",
     "over", "same", "under", "up", "very",
-}
+})
+GENERIC_TERMS = frozenset({
+    "paper", "papers", "propose", "proposed", "proposes", "approach",
+    "approaches", "method", "methods", "methodology", "result", "results",
+    "show", "shows", "shown", "demonstrate", "demonstrates", "demonstrated",
+    "provide", "provides", "provided", "present", "presents", "presented",
+    "using", "used", "use", "uses", "based", "work", "works", "study",
+    "studies", "novel", "existing", "different", "necessary", "frequently",
+    "occur", "occurs", "describe", "describes", "described", "allow",
+    "allows", "often", "well", "however", "therefore", "thus",
+})
+_STOPWORDS = STOPWORDS
 
 
 def normalize_text(text: object) -> str:
@@ -46,6 +57,6 @@ def meaningful_terms(texts: Iterable[str], limit: int = 30) -> list[tuple[str, i
     counts: dict[str, int] = {}
     for text in texts:
         for token in set(tokenize(text)):
-            if token not in _STOPWORDS and len(token) > 2:
+            if token not in _STOPWORDS and token not in GENERIC_TERMS and len(token) > 2:
                 counts[token] = counts.get(token, 0) + 1
     return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]

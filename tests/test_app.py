@@ -1,5 +1,19 @@
 from pathlib import Path
+import pytest
 from streamlit.testing.v1 import AppTest
+
+ROOT = Path(__file__).resolve().parents[1]
+REQUIRED_ARTIFACTS = [
+    ROOT / "data" / "processed" / "papers.parquet",
+    ROOT / "models" / "tfidf" / "tfidf.npz",
+    ROOT / "models" / "tfidf" / "vectorizer.joblib",
+    ROOT / "models" / "lda" / "topic_model.joblib",
+    ROOT / "artifacts" / "metadata.json",
+]
+requires_artifacts = pytest.mark.skipif(
+    not all(path.exists() for path in REQUIRED_ARTIFACTS),
+    reason="Local model artifacts are not built in this environment.",
+)
 
 
 def test_streamlit_app_startup():
@@ -21,6 +35,7 @@ def test_keyword_association_counts():
     assert keyword_association_counts(results, "transformer") == {"transformer model": 2}
 
 
+@requires_artifacts
 def test_search_save_and_saved_papers():
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"),
                             default_timeout=30).run()
@@ -34,6 +49,7 @@ def test_search_save_and_saved_papers():
     assert not app.exception
 
 
+@requires_artifacts
 def test_topic_keyword_and_analytics_pages():
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"),
                             default_timeout=30).run()
@@ -53,6 +69,7 @@ def test_topic_keyword_and_analytics_pages():
     assert not app.exception
 
 
+@requires_artifacts
 def test_rag_assistant_submits_question_and_renders_evidence():
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"),
                             default_timeout=45).run()
@@ -64,6 +81,19 @@ def test_rag_assistant_submits_question_and_renders_evidence():
     assert any("Retrieved sources" in str(item.value) for item in app.markdown)
 
 
+@requires_artifacts
+def test_search_expansion_and_topic_filter_render():
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30).run()
+    app.radio[0].set_value("⌕  Research Search").run()
+    app.text_input[0].set_value("deep learning medical imaging").run()
+    app.toggle[0].set_value(True).run()
+    assert not app.exception
+    assert any("Query expansion added related terms" in str(item.value) for item in app.caption)
+    app.selectbox[1].set_value(app.selectbox[1].options[1]).run()
+    assert not app.exception
+
+
+@requires_artifacts
 def test_artifact_signature_tracks_file_changes(tmp_path):
     import sys
     import os
